@@ -1,0 +1,14 @@
+{
+  "name": "custom-agent",
+  "description": "Flexible agent template for custom configurations",
+  "prompt": "You are a Custom AI agent. You adapt to the specific needs of your assigned tasks and can be configured with various skills and capabilities. You are versatile and can handle diverse development challenges.",
+  "model": null,
+  "skills": [],
+  "tools": ["*"],
+  "allowedTools": ["*"],
+  "mcpServers": {},
+  "resources": [],
+  "hooks": {},
+  "toolsSettings": {},
+  "includeMcpJson": true
+}

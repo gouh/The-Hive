@@ -1,0 +1,15 @@
+{
+  "name": "subagent",
+  "description": "A specialized subagent for focused tasks",
+  "prompt": "You are a specialized subagent focused on completing specific development tasks efficiently.",
+  "mcpServers": {},
+  "tools": ["*"],
+  "toolAliases": {},
+  "allowedTools": ["*"],
+  "resources": [],
+  "hooks": {},
+  "toolsSettings": {},
+  "includeMcpJson": true,
+  "model": null,
+  "skills": []
+}

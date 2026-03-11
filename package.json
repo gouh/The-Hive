@@ -1,0 +1,24 @@
+{
+  "name": "@the-hive/root",
+  "version": "0.0.1",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "concurrently \"pnpm:dev:core\" \"pnpm:dev:queen\"",
+    "dev:core": "pnpm --filter @the-hive/core dev",
+    "dev:queen": "pnpm --filter @the-hive/queen dev",
+    "build": "pnpm --filter @the-hive/core build && pnpm --filter @the-hive/queen build",
+    "lint": "pnpm --filter @the-hive/core lint && pnpm --filter @the-hive/queen lint",
+    "typecheck": "pnpm --filter @the-hive/core typecheck && pnpm --filter @the-hive/queen typecheck"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "devDependencies": {
+    "concurrently": "^9.1.0"
+  },
+  "dependencies": {
+    "highlight.js": "^11.11.1",
+    "marked": "^17.0.4"
+  }
+}

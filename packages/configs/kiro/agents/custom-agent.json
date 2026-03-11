@@ -1,0 +1,15 @@
+{
+  "name": "custom-agent",
+  "description": "A custom AI agent",
+  "prompt": "You are a helpful AI assistant.",
+  "mcpServers": {},
+  "tools": ["*"],
+  "toolAliases": {},
+  "allowedTools": ["*"],
+  "resources": [],
+  "hooks": {},
+  "toolsSettings": {},
+  "includeMcpJson": true,
+  "model": null,
+  "skills": []
+}
