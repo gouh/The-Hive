@@ -38,7 +38,7 @@ export function AgentSidebar({ onClose }: AgentSidebarProps) {
   return (
     <div className="agent-sidebar" onPointerDown={(e) => e.stopPropagation()}>
       <div className="agent-sidebar-header">
-        <h3>Agente</h3>
+        <h3>{agent.name}</h3>
         <button className="close-btn" onClick={onClose}>✕</button>
       </div>
 
@@ -134,7 +134,9 @@ export function AgentSidebar({ onClose }: AgentSidebarProps) {
 
         {/* Actions */}
         <div className="agent-actions">
-          <button className="action-btn primary">
+          <button className="action-btn primary" onClick={() => {
+            window.dispatchEvent(new CustomEvent('open-agent-terminal', { detail: { agentId: agent.id } }))
+          }}>
             💬 Abrir Terminal
           </button>
           <button className="action-btn danger" onClick={handleDelete}>

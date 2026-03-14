@@ -80,53 +80,76 @@ export function PersonalitySelector({
         }
         .personality-options {
           display: flex;
-          gap: 8px;
+          gap: 4px;
         }
         .personality-btn {
           flex: 1;
-          padding: 10px 16px;
-          background: #0a0a0a;
-          border: 1px solid #2a2a2a;
-          border-radius: 4px;
-          color: #e0e0e0;
+          padding: 8px 12px;
+          background: transparent;
+          border: 1px solid rgba(0, 255, 65, 0.3);
+          border-radius: 2px;
+          color: rgba(0, 255, 65, 0.6);
           cursor: pointer;
           font-family: 'JetBrains Mono', monospace;
+          font-size: 11px;
+          text-transform: uppercase;
+          letter-spacing: 0.5px;
           transition: all 0.2s;
         }
+        .personality-btn:hover {
+          border-color: #00ff41;
+          color: #00ff41;
+          background: rgba(0, 255, 65, 0.05);
+        }
         .personality-btn.active {
-          background: #00ff00;
-          border-color: #00ff00;
-          color: #000;
+          background: rgba(0, 255, 65, 0.15);
+          border-color: #00ff41;
+          color: #00ff41;
+          box-shadow: 0 0 8px rgba(0, 255, 65, 0.2);
         }
         .custom-editor {
-          margin-top: 16px;
-          padding: 16px;
-          background: #0a0a0a;
-          border-radius: 4px;
+          margin-top: 12px;
+          padding: 12px;
+          background: rgba(0, 255, 65, 0.03);
+          border: 1px solid rgba(0, 255, 65, 0.15);
+          border-radius: 2px;
         }
-        .form-group {
+        .custom-editor .form-group {
           margin-bottom: 12px;
         }
-        .form-group:last-child {
+        .custom-editor .form-group:last-child {
           margin-bottom: 0;
         }
-        label {
+        .custom-editor label {
           display: block;
           margin-bottom: 6px;
-          font-size: 14px;
-        }
-        input[type="text"], textarea {
-          width: 100%;
-          padding: 8px 12px;
-          background: #0a0a0a;
-          border: 1px solid #2a2a2a;
-          border-radius: 4px;
-          color: #e0e0e0;
+          font-size: 10px;
+          color: rgba(0, 255, 65, 0.4);
+          text-transform: uppercase;
+          letter-spacing: 1px;
           font-family: 'JetBrains Mono', monospace;
         }
-        textarea {
+        .custom-editor input[type="text"],
+        .custom-editor textarea {
+          width: 100%;
+          padding: 8px 10px;
+          background: #000;
+          border: 1px solid rgba(0, 255, 65, 0.3);
+          border-radius: 2px;
+          color: #00ff41;
+          font-family: 'JetBrains Mono', monospace;
+          font-size: 12px;
+          box-sizing: border-box;
+        }
+        .custom-editor input:focus,
+        .custom-editor textarea:focus {
+          outline: none;
+          border-color: #00ff41;
+          box-shadow: 0 0 8px rgba(0, 255, 65, 0.3);
+        }
+        .custom-editor textarea {
           resize: vertical;
-          min-height: 100px;
+          min-height: 80px;
         }
       `}</style>
     </div>
