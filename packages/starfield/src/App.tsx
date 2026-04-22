@@ -14,7 +14,6 @@ import { LoadingSpinner } from '@/components/LoadingSpinner'
 import { MobileTabs } from '@/components/MobileTabs'
 import { useAreaStore } from '@/stores/areaStore'
 import { useAgentStore } from '@/stores/agentStore'
-import { loadState, saveState } from '@/utils'
 import { useAgentWebSocket } from '@/hooks/useAgentWebSocket'
 import type { TerminalLine, MobileTab } from '@/types'
 
@@ -48,6 +47,16 @@ export function App() {
     onAgentStatusChange: (agentId, status, sessionId) => {
       setAgentStatus(agentId, status)
       setAgentSession(agentId, sessionId)
+
+      // Auto-reset to idle after 2 minutes if stuck in working
+      if (status === 'working') {
+        setTimeout(() => {
+          const current = useAgentStore.getState().agents.find(a => a.id === agentId)
+          if (current?.status === 'working') {
+            setAgentStatus(agentId, 'idle')
+          }
+        }, 120000)
+      }
     },
     onSessionMessage: (agentId, sessionId, message) => {
       // Add message to events for global terminal
@@ -86,39 +95,21 @@ export function App() {
   useEffect(() => {
     useAreaStore.getState().hydrate()
     useAgentStore.getState().hydrate()
-    
-    loadState().then((state) => {
-      if (state) {
-        useAgentStore.getState().loadState(state.agents, state.customPersonalities)
-      }
-    })
-    
+
     const handleOpenTerminal = (e: Event) => {
       const customEvent = e as CustomEvent<{ agentId: string }>
       setTerminalModalAgentId(customEvent.detail.agentId)
     }
-    
-    const handleOpenAgentCreator = () => {
-      setShowAgentCreator(true)
-    }
-    
+    const handleOpenAgentCreator = () => setShowAgentCreator(true)
+
     window.addEventListener('open-agent-terminal', handleOpenTerminal)
     document.addEventListener('open-agent-creator', handleOpenAgentCreator)
-    
+
     return () => {
       window.removeEventListener('open-agent-terminal', handleOpenTerminal)
       document.removeEventListener('open-agent-creator', handleOpenAgentCreator)
     }
   }, [])
-
-  useEffect(() => {
-    const state = {
-      areas: useAreaStore.getState().areas,
-      agents: useAgentStore.getState().agents,
-      customPersonalities: useAgentStore.getState().customPersonalities
-    }
-    saveState(state)
-  }, [areas, agents])
 
   useEffect(() => {
     if (selectedAreaId) {

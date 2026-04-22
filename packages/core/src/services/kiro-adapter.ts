@@ -43,24 +43,32 @@ export class KiroAdapter implements AgentProvider {
     kiroSession.emitter.on('message', (data) => {
       this.updateStatus(session.id, 'working')
       
-      // Buffer assistant messages
-      if (data.type !== 'user') {
-        this.bufferMessage(session.id, data.content)
-      } else {
-        // Send user messages immediately
+      if (data.type === 'user') {
         this.emitMessage(session.id, {
           type: 'user',
           content: data.content,
           timestamp: data.timestamp || Date.now()
         })
+      } else if (data.type === 'delegation') {
+        // Delegation messages: flush buffer first, then emit immediately
+        this.flushBuffer(session.id)
+        this.emitMessage(session.id, {
+          type: 'assistant',
+          content: data.content,
+          timestamp: data.timestamp || Date.now(),
+          metadata: { delegation: true, ...data.metadata }
+        })
+      } else {
+        this.bufferMessage(session.id, data.content)
       }
     })
 
     kiroSession.emitter.on('info', (data) => {
       if (data.type === 'session.idle') {
-        // Flush buffer when idle
         this.flushBuffer(session.id)
         this.updateStatus(session.id, 'idle')
+      } else if (data.type === 'session.working') {
+        this.updateStatus(session.id, 'working')
       }
     })
 

@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@hono/node-server": "^1.13.7",
+    "@modelcontextprotocol/sdk": "^1.28.0",
     "archiver": "^7.0.1",
     "better-sqlite3": "^11.7.0",
     "eventsource": "^2.0.2",

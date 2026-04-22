@@ -2,12 +2,14 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 import React from 'react'
 import { io } from 'socket.io-client'
 import { useAgentStore } from '@/stores/agentStore'
-import { MessageRenderer } from './MessageRenderer'
+import ReactMarkdown from 'react-markdown'
+import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
+import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism'
+import remarkGfm from 'remark-gfm'
 import { 
-  Bot, User, Settings, Brain, Lightbulb, 
-  Code, List, Link, AlertCircle, Info, 
-  ChevronRight, ChevronDown, Trash2, X 
+  Bot, Settings, AlertCircle, Info, Trash2, X, Copy, Check
 } from 'lucide-react'
+import './terminal-chat.css'
 
 const CORE_BACKEND_URL = 'http://localhost:5003'
 
@@ -26,6 +28,86 @@ interface TerminalMessage {
   reasoning?: string
 }
 
+function CopyButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false)
+  return (
+    <button className="copy-btn" onClick={() => { navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 1500) }}>
+      {copied ? <Check size={12} /> : <Copy size={12} />}
+    </button>
+  )
+}
+
+// File extensions to language map
+const EXT_LANG: Record<string, string> = {
+  ts: 'typescript', tsx: 'tsx', js: 'javascript', jsx: 'jsx', py: 'python',
+  rs: 'rust', go: 'go', java: 'java', rb: 'ruby', sh: 'bash', bash: 'bash',
+  css: 'css', html: 'html', json: 'json', yaml: 'yaml', yml: 'yaml',
+  md: 'markdown', sql: 'sql', xml: 'xml', toml: 'toml', dockerfile: 'dockerfile',
+}
+
+function prepareMarkdown(text: string): string {
+  // If already has markdown code blocks, return as-is
+  if (text.includes('```')) return text
+
+  const lines = text.split('\n')
+  const result: string[] = []
+  let i = 0
+
+  while (i < lines.length) {
+    const line = lines[i]
+
+    // Detect "Reading file: path" followed by file content
+    const fileMatch = line.match(/^.*(?:Reading file|read.*from)\s*[:.]?\s*(\S+\.\w+)/i)
+    if (fileMatch) {
+      result.push(line)
+      i++
+      // Skip status lines like "✓ Successfully read..."
+      while (i < lines.length && /^[\s]*[✓✗⠋]/.test(lines[i])) {
+        result.push(lines[i])
+        i++
+      }
+      // Collect indented or code-like lines as a code block
+      const ext = fileMatch[1].split('.').pop()?.toLowerCase() || ''
+      const lang = EXT_LANG[ext] || ''
+      const codeLines: string[] = []
+      while (i < lines.length && lines[i].trim() !== '' && !lines[i].match(/^[A-Z>]/)) {
+        codeLines.push(lines[i])
+        i++
+      }
+      if (codeLines.length > 0) {
+        result.push(`\`\`\`${lang}`)
+        result.push(...codeLines)
+        result.push('```')
+      }
+      continue
+    }
+
+    // Detect blocks that look like code (indented 2+ spaces consistently, or has code patterns)
+    if (i + 2 < lines.length && /^  \S/.test(line) && /^  \S/.test(lines[i + 1])) {
+      const codeLines: string[] = []
+      while (i < lines.length && (/^  /.test(lines[i]) || lines[i].trim() === '')) {
+        codeLines.push(lines[i])
+        i++
+      }
+      // Only wrap if it looks like code (has brackets, semicolons, imports, etc)
+      const joined = codeLines.join('\n')
+      if (/[{};=]|import |export |function |const |let |var |def |class /.test(joined)) {
+        result.push('```')
+        result.push(...codeLines)
+        result.push('```')
+      } else {
+        result.push(...codeLines)
+      }
+      continue
+    }
+
+    result.push(line)
+    i++
+  }
+
+  return result.join('\n')
+}
+
 export function TerminalModal({ agentId, onClose }: TerminalModalProps) {
   const agent = useAgentStore((state) => state.agents.find(a => a.id === agentId))
   const updateAgent = useAgentStore((state) => state.updateAgent)
@@ -36,7 +118,6 @@ export function TerminalModal({ agentId, onClose }: TerminalModalProps) {
   const [isConnected, setIsConnected] = useState(false)
   const [isLoading, setIsLoading] = useState(true)
   const [isStreaming, setIsStreaming] = useState(false)
-  const [expandedMessages, setExpandedMessages] = useState<Set<string>>(new Set())
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const eventSourceRef = useRef<ReturnType<typeof io> | null>(null)
   const streamBufferRef = useRef<string>('')
@@ -51,12 +132,29 @@ export function TerminalModal({ agentId, onClose }: TerminalModalProps) {
     const initSession = async () => {
       setIsLoading(true)
       
-      // Check if agent already has a session
+      // First, try to find existing sessions for this agent from the backend
+      try {
+        const sessionsRes = await fetch(`${CORE_BACKEND_URL}/global/agent/${agentId}/sessions`)
+        if (sessionsRes.ok) {
+          const sessions = await sessionsRes.json()
+          if (sessions.length > 0) {
+            const latestSession = sessions[0]
+            setSessionId(latestSession.id)
+            setIsConnected(true)
+            updateAgent(agentId, { sessionId: latestSession.id })
+            setIsLoading(false)
+            return
+          }
+        }
+      } catch (e) {
+        console.error('Failed to fetch existing sessions:', e)
+      }
+
+      // Check if agent already has a session in memory
       if (agent?.sessionId) {
         setSessionId(agent.sessionId)
         setIsConnected(true)
         setIsLoading(false)
-        // History will be loaded via Socket.IO
         return
       }
       
@@ -155,6 +253,10 @@ export function TerminalModal({ agentId, onClose }: TerminalModalProps) {
         streamBufferRef.current = ''
       }
       setIsStreaming(false)
+      // Reset agent status to idle when stream ends
+      if (agentId) {
+        useAgentStore.getState().setAgentStatus(agentId, 'idle')
+      }
     }
 
     const handleConnect = () => {
@@ -166,7 +268,10 @@ export function TerminalModal({ agentId, onClose }: TerminalModalProps) {
     const handleMessage = (msg: any) => {
       console.log('[TerminalModal] Received message:', msg.type, 'historyLoaded:', historyLoadedRef.current)
       
-      if (msg.type === 'session.message' && msg.sessionId === sessionId) {
+      if (msg.type === 'agent.status' && msg.agentId === agentId && msg.status === 'idle') {
+        setIsStreaming(false)
+        useAgentStore.getState().setAgentStatus(agentId, 'idle')
+      } else if (msg.type === 'session.message' && msg.sessionId === sessionId) {
         const data = msg.message
         
         if (data.content) {
@@ -218,6 +323,24 @@ export function TerminalModal({ agentId, onClose }: TerminalModalProps) {
         
         setMessages(deduped)
         historyLoadedRef.current = true
+
+        // Also load delegated tasks for this agent
+        fetch(`${CORE_BACKEND_URL}/global/agents/${agentId}/tasks`)
+          .then(r => r.ok ? r.json() : [])
+          .then((tasks: any[]) => {
+            const taskMsgs = tasks
+              .filter(t => t.status === 'completed' || t.status === 'running')
+              .map(t => ({
+                id: `task-${t.id}`,
+                type: 'system' as const,
+                content: `📋 [From Boss] ${t.title} — ${t.status}${t.output ? '\n' + t.output.substring(0, 500) : ''}`,
+                timestamp: t.createdAt
+              }))
+            if (taskMsgs.length > 0) {
+              setMessages(prev => [...taskMsgs, ...prev].sort((a, b) => a.timestamp - b.timestamp))
+            }
+          })
+          .catch(() => {})
       }
     }
 
@@ -267,6 +390,7 @@ export function TerminalModal({ agentId, onClose }: TerminalModalProps) {
     setMessages(prev => [...prev, userMessage])
     setInputValue('')
     setIsStreaming(true)
+    useAgentStore.getState().setAgentStatus(agentId, 'working')
 
     try {
       const response = await fetch(`${CORE_BACKEND_URL}/global/session/${sessionId}/message`, {
@@ -373,276 +497,83 @@ export function TerminalModal({ agentId, onClose }: TerminalModalProps) {
             </div>
           ) : (
             <>
-              {messages.map((msg) => (
-                <div key={msg.id} className={`msg-wrapper msg-wrapper-${msg.type}`}>
+              {messages.map((msg) => {
+                const content = msg.content || ''
+                
+                // Pure tool/process output → collapse to single line
+                const isToolOutput = /^(Running tool |Reading file:|.*\(using tool:.*Completed|.*✓ Successfully|.*from mcp server:)/.test(content.trim())
+                const isMetaNoise = /^> (Let me|Entendido|Understood)/.test(content.trim()) && content.length < 120
+                const isSubagentResult = content.includes('[From Boss]') || content.includes('📋')
+
+                if (isToolOutput || isMetaNoise) {
+                  return (
+                    <div key={msg.id} className="msg-process-line">
+                      <Settings size={11} />
+                      <span>{content.split('\n')[0].replace(/\(.*?\)/g, '').substring(0, 90).trim()}</span>
+                    </div>
+                  )
+                }
+
+                return (
+                <div key={msg.id} className={`msg-wrap msg-wrap-${msg.type} ${isSubagentResult ? 'msg-sub' : ''}`}>
                   {msg.type === 'user' ? (
-                    /* User message - simple line */
-                    <div className="msg-user-line">
-                      <span className="user-icon">▶</span>
-                      <span className="user-time">{new Date(msg.timestamp).toLocaleTimeString()}</span>
-                      <span className="user-label">[USER]</span>
-                      <span className="user-content">{msg.content}</span>
+                    <div className="bubble-user">
+                      <div className="bubble-text">{content}</div>
+                      <div className="bubble-time">{new Date(msg.timestamp).toLocaleTimeString()}</div>
                     </div>
                   ) : msg.type === 'agent' ? (
-                    /* Agent response - decorated card */
-                    <div className="agent-card">
-                      <div className="card-glow"></div>
-                      <div className="card-header">
-                        <Bot className="agent-avatar" size={20} />
-                        <span className="agent-label">ASSISTANT</span>
-                        <span className="agent-time">{new Date(msg.timestamp).toLocaleTimeString()}</span>
+                    <div className={`card ${isSubagentResult ? 'card-sub' : ''}`}>
+                      <div className="card-accent" />
+                      <div className="card-head">
+                        <Bot size={16} />
+                        <span className="card-label">{isSubagentResult ? 'SUBAGENT' : 'ASSISTANT'}</span>
+                        <span className="card-time">{new Date(msg.timestamp).toLocaleTimeString()}</span>
                       </div>
-                      <div className="card-body">
-                        {/* Parse and render response with sections */}
-                        {(() => {
-                          const content = msg.content
-                          const sections: Array<{ type: string; content: string; language?: string }> = []
-                          
-                          let remaining = content
-                          
-                          // Extract tool usage (lines with "using tool:" and completion status)
-                          const toolRegex = /^(.*?using tool:.*?(?:✓|✗).*?(?:Completed|Failed).*?)(?=\n\n|\n[A-Z]|$)/s
-                          const toolMatch = remaining.match(toolRegex)
-                          if (toolMatch) {
-                            sections.push({ type: 'tool', content: toolMatch[1].trim() })
-                            remaining = remaining.slice(toolMatch[0].length).trim()
-                          }
-                          
-                          // Extract blockquote sections (> prefix)
-                          const quoteMatch = remaining.match(/^((?:>.*\n?)+)/m)
-                          if (quoteMatch) {
-                            sections.push({ type: 'quote', content: quoteMatch[1].replace(/^>\s*/gm, '').trim() })
-                            remaining = remaining.slice(quoteMatch[0].length).trim()
-                          }
-                          
-                          // Extract references (at the end)
-                          const refMatch = remaining.match(/\n(References?:[\s\S]+)$/i)
-                          if (refMatch) {
-                            sections.push({ type: 'references', content: refMatch[1].trim() })
-                            remaining = remaining.slice(0, -refMatch[0].length).trim()
-                          }
-                          
-                          // Parse remaining content
-                          if (remaining) {
-                            const lines = remaining.split('\n')
-                            let i = 0
-                            
-                            while (i < lines.length) {
-                              const line = lines[i]
-                              
-                              // Code blocks
-                              if (line.startsWith('```')) {
-                                const language = line.slice(3).trim()
-                                const codeLines: string[] = []
-                                i++
-                                while (i < lines.length && !lines[i].startsWith('```')) {
-                                  codeLines.push(lines[i])
-                                  i++
-                                }
-                                sections.push({ type: 'code', content: codeLines.join('\n'), language })
-                                i++
-                                continue
-                              }
-                              
-                              // Headings
-                              if (line.match(/^#{1,3}\s/)) {
-                                sections.push({ type: 'heading', content: line.replace(/^#{1,3}\s/, '') })
-                                i++
-                                continue
-                              }
-                              
-                              // Lists
-                              if (line.match(/^[\-\*\+]\s/) || line.match(/^\d+\.\s/)) {
-                                const listLines: string[] = []
-                                while (i < lines.length && (lines[i].match(/^[\-\*\+]\s/) || lines[i].match(/^\d+\.\s/) || (lines[i].match(/^\s+/) && lines[i].trim()))) {
-                                  listLines.push(lines[i])
-                                  i++
-                                }
-                                sections.push({ type: 'list', content: listLines.join('\n') })
-                                continue
-                              }
-                              
-                              // Regular text paragraphs
-                              const textLines: string[] = []
-                              while (i < lines.length && !lines[i].match(/^```|^#{1,3}\s|^[\-\*\+]\s|^\d+\.\s/)) {
-                                if (lines[i].trim()) {
-                                  textLines.push(lines[i])
-                                } else if (textLines.length > 0) {
-                                  // Empty line ends paragraph
-                                  break
-                                }
-                                i++
-                              }
-                              if (textLines.length > 0) {
-                                sections.push({ type: 'text', content: textLines.join(' ') })
-                              }
-                              
-                              // Skip empty lines
-                              while (i < lines.length && !lines[i].trim()) {
-                                i++
-                              }
-                            }
-                          }
-                          
-                          return sections.map((section, idx) => {
-                            if (section.type === 'tool') {
-                              return (
-                                <div key={idx} className="response-tool">
-                                  <Settings className="tool-icon" size={16} />
-                                  <span className="tool-text">{section.content}</span>
-                                </div>
-                              )
-                            }
-                            
-                            if (section.type === 'quote') {
-                              return (
-                                <div key={idx} className="response-quote">
-                                  <div className="quote-bar"></div>
-                                  <div className="quote-content">{section.content}</div>
-                                </div>
-                              )
-                            }
-                            
-                            if (section.type === 'references') {
-                              return (
-                                <div key={idx} className="response-references">
-                                  <div className="ref-header">
-                                    <Link className="ref-icon" size={14} />
-                                    <span className="ref-label">REFERENCES</span>
+                      <div className="card-md">
+                        <ReactMarkdown
+                          remarkPlugins={[remarkGfm]}
+                          components={{
+                            code({ className, children, ...props }) {
+                              const match = /language-(\w+)/.exec(className || '')
+                              const code = String(children).replace(/\n$/, '')
+                              const isBlock = code.includes('\n') || code.length > 80
+                              if (match || isBlock) {
+                                const lang = match?.[1] || 'text'
+                                return (
+                                  <div className="codeblock">
+                                    <div className="codeblock-bar">
+                                      <span>{lang}</span>
+                                      <CopyButton text={code} />
+                                    </div>
+                                    <SyntaxHighlighter
+                                      style={oneDark}
+                                      language={lang}
+                                      PreTag="div"
+                                      customStyle={{ margin: 0, borderRadius: '0 0 8px 8px', fontSize: '12.5px', padding: '12px' }}
+                                    >{code}</SyntaxHighlighter>
                                   </div>
-                                  <div className="ref-content">
-                                    {section.content.split('\n').slice(1).map((ref, i) => (
-                                      <div key={i} className="ref-item">{ref}</div>
-                                    ))}
-                                  </div>
-                                </div>
-                              )
-                            }
-                            
-                            if (section.type === 'heading') {
-                              return (
-                                <div key={idx} className="response-heading">
-                                  <ChevronRight className="heading-icon" size={14} />
-                                  {section.content}
-                                </div>
-                              )
-                            }
-                            
-                            if (section.type === 'code') {
-                              const isLong = section.content.split('\n').length > 10
-                              const [collapsed, setCollapsed] = React.useState(isLong)
-                              
-                              return (
-                                <div key={idx} className="response-code">
-                                  <div className="code-header">
-                                    <Code className="code-icon" size={14} />
-                                    <span className="code-label">{section.language?.toUpperCase() || 'CODE'}</span>
-                                    {isLong && (
-                                      <button 
-                                        className="code-toggle"
-                                        onClick={() => setCollapsed(!collapsed)}
-                                      >
-                                        {collapsed ? 'Expand' : 'Collapse'}
-                                      </button>
-                                    )}
-                                  </div>
-                                  <pre className={`code-content ${collapsed ? 'collapsed' : ''}`}>
-                                    {section.content}
-                                  </pre>
-                                </div>
-                              )
-                            }
-                            
-                            if (section.type === 'list') {
-                              return (
-                                <div key={idx} className="response-list">
-                                  <List className="list-icon" size={16} />
-                                  <div className="list-content">
-                                    {section.content.split('\n').map((item, i) => (
-                                      <div key={i} className="list-item">{item}</div>
-                                    ))}
-                                  </div>
-                                </div>
-                              )
-                            }
-                            
-                            return (
-                              <div key={idx} className="response-text">
-                                {section.content}
-                              </div>
-                            )
-                          })
-                        })()}
+                                )
+                              }
+                              return <code className="icode" {...props}>{children}</code>
+                            },
+                            table({ children }) { return <div className="tbl-wrap"><table>{children}</table></div> }
+                          }}
+                        >{prepareMarkdown(content)}</ReactMarkdown>
                       </div>
-                      
-                      {/* Expandable process details */}
-                      {(msg.thinking || msg.reasoning) && (
-                        <div className="card-footer">
-                          <button 
-                            className="details-toggle"
-                            onClick={() => {
-                              setExpandedMessages(prev => {
-                                const next = new Set(prev)
-                                if (next.has(msg.id)) {
-                                  next.delete(msg.id)
-                                } else {
-                                  next.add(msg.id)
-                                }
-                                return next
-                              })
-                            }}
-                          >
-                            {expandedMessages.has(msg.id) ? 
-                              <ChevronDown className="toggle-icon" size={14} /> : 
-                              <ChevronRight className="toggle-icon" size={14} />
-                            }
-                            <span>View process details</span>
-                          </button>
-                          
-                          {expandedMessages.has(msg.id) && (
-                            <div className="process-container">
-                              {msg.thinking && (
-                                <div className="process-card thinking-card">
-                                  <Lightbulb className="process-icon" size={16} />
-                                  <div className="process-label">Thinking</div>
-                                  <div className="process-text">{msg.thinking}</div>
-                                </div>
-                              )}
-                              {msg.reasoning && (
-                                <div className="process-card reasoning-card">
-                                  <Brain className="process-icon" size={16} />
-                                  <div className="process-label">Reasoning</div>
-                                  <div className="process-text">{msg.reasoning}</div>
-                                </div>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      )}
                     </div>
                   ) : (
-                    /* System/Tool/Error - minimal */
-                    <div className={`msg-system msg-${msg.type}`}>
-                      {msg.type === 'tool' ? <Settings size={14} className="sys-icon" /> :
-                       msg.type === 'error' ? <AlertCircle size={14} className="sys-icon" /> :
-                       <Info size={14} className="sys-icon" />}
-                      <span className="sys-time">{new Date(msg.timestamp).toLocaleTimeString()}</span>
-                      <span className="sys-label">[{msg.type.toUpperCase()}]</span>
-                      <span className="sys-content">{msg.content}</span>
+                    <div className={`msg-sys msg-${msg.type}`}>
+                      {msg.type === 'error' ? <AlertCircle size={13} /> : <Info size={13} />}
+                      <span>{content}</span>
                     </div>
                   )}
                 </div>
-              ))}
+                )
+              })}
               {isStreaming && (
-                <div className="msg msg-streaming">
-                  <span className="msg-prefix">⟳</span>
-                  <span className="msg-time">{new Date().toLocaleTimeString()}</span>
-                  <span className="msg-label">[THINKING]</span>
-                  <span className="thinking-dots">
-                    <span className="dot">.</span>
-                    <span className="dot">.</span>
-                    <span className="dot">.</span>
-                  </span>
+                <div className="streaming-indicator">
+                  <div className="pulse-ring" />
+                  <span>Processing...</span>
                 </div>
               )}
               <div ref={messagesEndRef} />
@@ -664,853 +595,6 @@ export function TerminalModal({ agentId, onClose }: TerminalModalProps) {
           />
         </div>
 
-        <style>{`
-          .terminal-fullscreen {
-            position: fixed;
-            inset: 0;
-            background: rgba(0, 0, 0, 0.95);
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            z-index: 9999;
-            backdrop-filter: blur(8px);
-          }
-          
-          .terminal-container {
-            width: 95vw;
-            height: 95vh;
-            background: #000;
-            border: 2px solid #00ff41;
-            border-radius: 8px;
-            display: flex;
-            flex-direction: column;
-            box-shadow: 0 0 60px rgba(0, 255, 65, 0.3), inset 0 0 40px rgba(0, 255, 65, 0.05);
-            font-family: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
-          }
-          
-          .terminal-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            padding: 12px 20px;
-            background: linear-gradient(180deg, #001a0d 0%, #000 100%);
-            border-bottom: 1px solid #00ff41;
-          }
-          
-          .terminal-title {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            color: #00ff41;
-            font-size: 14px;
-            font-weight: 600;
-          }
-          
-          .status-dot {
-            width: 10px;
-            height: 10px;
-            border-radius: 50%;
-            background: #666;
-          }
-          
-          .status-dot.connected {
-            background: #00ff41;
-            box-shadow: 0 0 10px #00ff41;
-            animation: pulse 2s infinite;
-          }
-          
-          @keyframes pulse {
-            0%, 100% { opacity: 1; }
-            50% { opacity: 0.5; }
-          }
-          
-          .agent-name {
-            color: #00ff41;
-            text-transform: uppercase;
-            letter-spacing: 1px;
-            font-weight: 700;
-          }
-          
-          .separator {
-            color: #006622;
-          }
-          
-          .agent-personality {
-            color: #00cc33;
-            font-size: 12px;
-          }
-          
-          .agent-skills {
-            color: #00aa2e;
-            font-size: 11px;
-          }
-          
-          .agent-dir {
-            color: #008822;
-            font-size: 11px;
-            font-style: italic;
-          }
-          
-          .session-id {
-            color: #006622;
-            font-size: 10px;
-            font-family: monospace;
-          }
-          
-          .btn-close {
-            background: transparent;
-            border: 1px solid #00ff41;
-            color: #00ff41;
-            font-size: 18px;
-            width: 32px;
-            height: 32px;
-            border-radius: 4px;
-            cursor: pointer;
-            transition: all 0.2s;
-          }
-          
-          .btn-close:hover {
-            background: #00ff41;
-            color: #000;
-            box-shadow: 0 0 20px rgba(0, 255, 65, 0.5);
-          }
-          
-          .header-actions {
-            display: flex;
-            gap: 8px;
-          }
-          
-          .btn-delete {
-            background: transparent;
-            border: 1px solid #ff4444;
-            color: #ff4444;
-            font-size: 16px;
-            width: 32px;
-            height: 32px;
-            border-radius: 4px;
-            cursor: pointer;
-            transition: all 0.2s;
-          }
-          
-          .btn-delete:hover {
-            background: #ff4444;
-            color: #000;
-            box-shadow: 0 0 20px rgba(255, 68, 68, 0.5);
-          }
-          
-          .msg {
-            display: grid;
-            grid-template-columns: 20px auto auto 1fr;
-            gap: 8px;
-            padding: 8px;
-            font-family: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
-            line-height: 1.4;
-            background: rgba(0, 255, 65, 0.05);
-            border-left: 2px solid #006622;
-            border-radius: 4px;
-          }
-          
-          .terminal-output {
-            flex: 1;
-            overflow-y: auto;
-            padding: 20px;
-            background: #000;
-            color: #00ff41;
-            font-size: 14px;
-            line-height: 1.6;
-          }
-          
-          .loading {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            color: #00aa2e;
-          }
-          
-          .spinner {
-            animation: spin 0.8s linear infinite;
-          }
-          
-          @keyframes spin {
-            to { transform: rotate(360deg); }
-          }
-          
-          .msg-wrapper {
-            margin-bottom: 16px;
-          }
-          
-          /* User messages - simple cyan line */
-          .msg-user-line {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            padding: 8px 12px;
-            background: rgba(0, 255, 255, 0.05);
-            border-left: 3px solid #00ffff;
-            border-radius: 4px;
-            font-family: 'JetBrains Mono', monospace;
-          }
-          
-          .user-icon {
-            color: #00ffff;
-            font-size: 12px;
-          }
-          
-          .user-time {
-            color: #006666;
-            font-size: 10px;
-          }
-          
-          .user-label {
-            color: #00aaaa;
-            font-size: 11px;
-            font-weight: 700;
-          }
-          
-          .user-content {
-            color: #00ffff;
-            flex: 1;
-            line-height: 1.5;
-          }
-          
-          /* Agent response - decorated card */
-          .agent-card {
-            position: relative;
-            background: linear-gradient(135deg, #001a0d 0%, #000 100%);
-            border: 1px solid #00ff41;
-            border-radius: 12px;
-            padding: 16px;
-            box-shadow: 
-              0 4px 16px rgba(0, 0, 0, 0.4),
-              0 0 40px rgba(0, 255, 65, 0.1),
-              inset 0 1px 0 rgba(0, 255, 65, 0.2);
-            overflow: hidden;
-          }
-          
-          .card-glow {
-            position: absolute;
-            top: 0;
-            left: 0;
-            right: 0;
-            height: 2px;
-            background: linear-gradient(90deg, 
-              transparent 0%, 
-              #00ff41 50%, 
-              transparent 100%);
-            animation: glow-slide 3s ease-in-out infinite;
-          }
-          
-          @keyframes glow-slide {
-            0%, 100% { opacity: 0.3; transform: translateX(-100%); }
-            50% { opacity: 1; transform: translateX(100%); }
-          }
-          
-          .card-header {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            margin-bottom: 12px;
-            padding-bottom: 10px;
-            border-bottom: 1px solid rgba(0, 255, 65, 0.2);
-          }
-          
-          .agent-avatar {
-            color: #00ff41;
-            filter: drop-shadow(0 0 8px rgba(0, 255, 65, 0.5));
-          }
-          
-          .agent-label {
-            color: #00ff41;
-            font-size: 12px;
-            font-weight: 700;
-            letter-spacing: 1px;
-            text-transform: uppercase;
-          }
-          
-          .agent-time {
-            margin-left: auto;
-            color: #006622;
-            font-size: 10px;
-            font-family: monospace;
-          }
-          
-          .card-body {
-            padding: 8px 0;
-          }
-          
-          .response-heading {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            padding: 10px 14px;
-            margin: 8px 0;
-            background: linear-gradient(90deg, rgba(0, 255, 65, 0.15) 0%, transparent 100%);
-            border-left: 4px solid #00ff41;
-            border-radius: 4px;
-            color: #00ff41;
-            font-weight: 700;
-            font-size: 15px;
-            box-shadow: 0 0 20px rgba(0, 255, 65, 0.2);
-          }
-          
-          .heading-icon {
-            flex-shrink: 0;
-            opacity: 0.7;
-          }
-          
-          .response-code {
-            margin: 12px 0;
-            background: rgba(0, 170, 255, 0.08);
-            border: 1px solid rgba(0, 170, 255, 0.3);
-            border-radius: 8px;
-            overflow: hidden;
-            box-shadow: 
-              0 0 20px rgba(0, 170, 255, 0.15),
-              inset 0 0 30px rgba(0, 0, 0, 0.3);
-          }
-          
-          .code-header {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            padding: 8px 12px;
-            background: rgba(0, 170, 255, 0.15);
-            border-bottom: 1px solid rgba(0, 170, 255, 0.3);
-          }
-          
-          .code-icon {
-            color: #00aaff;
-            flex-shrink: 0;
-          }
-          
-          .code-label {
-            color: #00aaff;
-            font-size: 10px;
-            font-weight: 700;
-            letter-spacing: 1px;
-          }
-          
-          .code-toggle {
-            margin-left: auto;
-            background: rgba(0, 170, 255, 0.2);
-            border: 1px solid rgba(0, 170, 255, 0.4);
-            color: #00aaff;
-            padding: 4px 10px;
-            font-size: 10px;
-            border-radius: 4px;
-            cursor: pointer;
-            transition: all 0.2s;
-          }
-          
-          .code-toggle:hover {
-            background: rgba(0, 170, 255, 0.3);
-            box-shadow: 0 0 10px rgba(0, 170, 255, 0.3);
-          }
-          
-          .code-content {
-            padding: 12px;
-            color: #00aaff;
-            font-family: 'JetBrains Mono', monospace;
-            font-size: 13px;
-            line-height: 1.6;
-            overflow-x: auto;
-            max-height: none;
-            transition: max-height 0.3s ease;
-          }
-          
-          .code-content.collapsed {
-            max-height: 200px;
-            overflow: hidden;
-            position: relative;
-          }
-          
-          .code-content.collapsed::after {
-            content: '';
-            position: absolute;
-            bottom: 0;
-            left: 0;
-            right: 0;
-            height: 60px;
-            background: linear-gradient(transparent, rgba(0, 20, 40, 0.95));
-          }
-          
-          .response-list {
-            display: flex;
-            gap: 12px;
-            margin: 12px 0;
-            padding: 12px 14px;
-            background: rgba(255, 170, 0, 0.08);
-            border: 1px solid rgba(255, 170, 0, 0.3);
-            border-radius: 8px;
-            box-shadow: 
-              0 0 20px rgba(255, 170, 0, 0.15),
-              inset 0 0 30px rgba(0, 0, 0, 0.3);
-          }
-          
-          .list-icon {
-            color: #ffaa00;
-            flex-shrink: 0;
-            margin-top: 4px;
-          }
-          
-          .list-content {
-            flex: 1;
-          }
-          
-          .list-item {
-            color: #00ff41;
-            line-height: 1.7;
-            font-size: 14px;
-            margin-bottom: 4px;
-          }
-          
-          .response-tool {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            padding: 10px 14px;
-            margin: 8px 0;
-            background: rgba(255, 0, 255, 0.08);
-            border: 1px solid rgba(255, 0, 255, 0.3);
-            border-radius: 6px;
-            color: #ff00ff;
-            font-size: 13px;
-            box-shadow: 0 0 15px rgba(255, 0, 255, 0.15);
-          }
-          
-          .tool-icon {
-            flex-shrink: 0;
-          }
-          
-          .tool-text {
-            flex: 1;
-            line-height: 1.5;
-          }
-          
-          .response-quote {
-            position: relative;
-            padding: 12px 16px 12px 20px;
-            margin: 12px 0;
-            background: rgba(0, 255, 65, 0.05);
-            border-radius: 6px;
-            box-shadow: inset 0 0 20px rgba(0, 0, 0, 0.2);
-          }
-          
-          .quote-bar {
-            position: absolute;
-            left: 0;
-            top: 0;
-            bottom: 0;
-            width: 4px;
-            background: linear-gradient(180deg, #00ff41 0%, #00aa2e 100%);
-            border-radius: 4px 0 0 4px;
-          }
-          
-          .quote-content {
-            color: #00ff41;
-            font-size: 14px;
-            line-height: 1.7;
-            white-space: pre-wrap;
-          }
-          
-          .response-references {
-            margin: 16px 0 8px 0;
-            padding: 12px;
-            background: rgba(100, 100, 255, 0.08);
-            border: 1px solid rgba(100, 100, 255, 0.3);
-            border-radius: 8px;
-            box-shadow: 0 0 20px rgba(100, 100, 255, 0.15);
-          }
-          
-          .ref-header {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            margin-bottom: 10px;
-            padding-bottom: 8px;
-            border-bottom: 1px solid rgba(100, 100, 255, 0.2);
-          }
-          
-          .ref-icon {
-            flex-shrink: 0;
-          }
-          
-          .ref-label {
-            color: #6666ff;
-            font-size: 11px;
-            font-weight: 700;
-            letter-spacing: 1px;
-          }
-          
-          .ref-content {
-            display: flex;
-            flex-direction: column;
-            gap: 6px;
-          }
-          
-          .ref-item {
-            color: #8888ff;
-            font-size: 12px;
-            line-height: 1.5;
-            padding-left: 8px;
-          }
-            color: #00ff41;
-            line-height: 1.7;
-            font-size: 14px;
-            margin: 8px 0;
-            white-space: pre-wrap;
-            word-break: break-word;
-          }
-          
-          .response-content {
-            color: #00ff41;
-            line-height: 1.7;
-            font-size: 14px;
-            white-space: pre-wrap;
-            word-break: break-word;
-          }
-          
-          .card-footer {
-            margin-top: 12px;
-            padding-top: 12px;
-            border-top: 1px solid rgba(0, 255, 65, 0.15);
-          }
-          
-          .details-toggle {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            background: rgba(0, 170, 46, 0.15);
-            border: 1px solid rgba(0, 255, 65, 0.3);
-            color: #00ff41;
-            padding: 8px 14px;
-            font-size: 11px;
-            font-family: 'JetBrains Mono', monospace;
-            cursor: pointer;
-            border-radius: 6px;
-            transition: all 0.2s;
-            width: 100%;
-            justify-content: center;
-          }
-          
-          .details-toggle:hover {
-            background: rgba(0, 255, 65, 0.2);
-            border-color: #00ff41;
-            box-shadow: 0 0 15px rgba(0, 255, 65, 0.3);
-          }
-          
-          .toggle-icon {
-            flex-shrink: 0;
-          }
-          
-          .process-container {
-            margin-top: 12px;
-            display: flex;
-            flex-direction: column;
-            gap: 10px;
-          }
-          
-          .process-card {
-            position: relative;
-            padding: 12px 14px;
-            border-radius: 8px;
-            border-left: 4px solid;
-            box-shadow: inset 0 0 20px rgba(0, 0, 0, 0.3);
-          }
-          
-          .thinking-card {
-            background: linear-gradient(135deg, rgba(0, 170, 255, 0.12) 0%, rgba(0, 100, 200, 0.08) 100%);
-            border-left-color: #00aaff;
-            box-shadow: 
-              inset 0 0 20px rgba(0, 0, 0, 0.3),
-              0 2px 8px rgba(0, 170, 255, 0.2);
-          }
-          
-          .reasoning-card {
-            background: linear-gradient(135deg, rgba(255, 170, 0, 0.12) 0%, rgba(200, 100, 0, 0.08) 100%);
-            border-left-color: #ffaa00;
-            box-shadow: 
-              inset 0 0 20px rgba(0, 0, 0, 0.3),
-              0 2px 8px rgba(255, 170, 0, 0.2);
-          }
-          
-          .process-icon {
-            flex-shrink: 0;
-            margin-bottom: 6px;
-          }
-          
-          .process-label {
-            font-size: 10px;
-            font-weight: 700;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-            margin-bottom: 8px;
-          }
-          
-          .thinking-card .process-label {
-            color: #00aaff;
-          }
-          
-          .reasoning-card .process-label {
-            color: #ffaa00;
-          }
-          
-          .process-text {
-            font-size: 13px;
-            line-height: 1.6;
-            color: #00ff41;
-            opacity: 0.95;
-            white-space: pre-wrap;
-          }
-          
-          /* System messages */
-          .msg-system {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            padding: 6px 10px;
-            background: rgba(255, 255, 255, 0.03);
-            border-left: 2px solid;
-            border-radius: 3px;
-            font-family: 'JetBrains Mono', monospace;
-            font-size: 12px;
-          }
-          
-          .msg-tool {
-            border-left-color: #ff00ff;
-          }
-          
-          .msg-error {
-            border-left-color: #ff0000;
-          }
-          
-          .sys-icon {
-            flex-shrink: 0;
-          }
-          
-          .msg-tool .sys-icon {
-            color: #ff00ff;
-          }
-          
-          .msg-error .sys-icon {
-            color: #ff0000;
-          }
-          
-          .sys-time {
-            color: #666;
-            font-size: 10px;
-          }
-          
-          .sys-label {
-            font-size: 10px;
-            font-weight: 700;
-          }
-          
-          .msg-tool .sys-label {
-            color: #ff00ff;
-          }
-          
-          .msg-error .sys-label {
-            color: #ff0000;
-          }
-          
-          .sys-content {
-            color: #00ff41;
-            opacity: 0.8;
-            flex: 1;
-          }
-          
-          .msg-prefix {
-            color: #00ff41;
-            font-weight: 700;
-          }
-          
-          .msg-time {
-            color: #006622;
-            font-size: 11px;
-          }
-          
-          .msg-type {
-            color: #00aa2e;
-            font-size: 11px;
-            font-weight: 700;
-            min-width: 60px;
-            flex-shrink: 0;
-          }
-          
-          .msg-label {
-            color: #00aa2e;
-            font-size: 11px;
-            font-weight: 700;
-            min-width: 70px;
-          }
-          
-          .msg-content {
-            color: #00ff41;
-            word-break: break-word;
-            white-space: pre-wrap;
-          }
-          
-          .msg-user .msg-type {
-            color: #00ffff;
-          }
-          
-          .msg-user .msg-prefix {
-            color: #00ffff;
-          }
-          
-          .msg-user .msg-label {
-            color: #00ffff;
-          }
-          
-          .msg-user .msg-content {
-            color: #00ffff;
-          }
-          
-          .msg-system .msg-type {
-            color: #ffff00;
-          }
-          
-          .msg-system .msg-prefix {
-            color: #ffff00;
-          }
-          
-          .msg-system .msg-label {
-            color: #ffff00;
-          }
-          
-          .msg-system .msg-content {
-            color: #ffff00;
-          }
-          
-          .msg-tool .msg-type {
-            color: #ff00ff;
-          }
-          
-          .msg-tool .msg-prefix {
-            color: #ff00ff;
-          }
-          
-          .msg-tool .msg-label {
-            color: #ff00ff;
-          }
-          
-          .msg-tool .msg-content {
-            color: #ff00ff;
-          }
-          
-          .msg-error .msg-type {
-            color: #ff0000;
-          }
-          
-          .msg-error .msg-prefix {
-            color: #ff0000;
-          }
-          
-          .msg-error .msg-label {
-            color: #ff0000;
-          }
-          
-          .msg-error .msg-content {
-            color: #ff0000;
-          }
-          
-          .msg-streaming {
-            color: #00aaff;
-          }
-          
-          .msg-streaming .msg-prefix {
-            color: #00aaff;
-            animation: spin 2s linear infinite;
-          }
-          
-          .msg-streaming .msg-label {
-            color: #00aaff;
-          }
-          
-          .thinking-dots {
-            display: flex;
-            gap: 4px;
-            color: #00aaff;
-          }
-          
-          .thinking-dots .dot {
-            animation: blink-dot 1.4s infinite;
-          }
-          
-          .thinking-dots .dot:nth-child(2) {
-            animation-delay: 0.2s;
-          }
-          
-          .thinking-dots .dot:nth-child(3) {
-            animation-delay: 0.4s;
-          }
-          
-          @keyframes blink-dot {
-            0%, 20% { opacity: 0.2; }
-            40% { opacity: 1; }
-            100% { opacity: 0.2; }
-          }
-          
-          .cursor {
-            animation: blink 1s infinite;
-          }
-          
-          @keyframes blink {
-            0%, 50% { opacity: 1; }
-            51%, 100% { opacity: 0; }
-          }
-          
-          .terminal-input {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            padding: 16px 20px;
-            background: linear-gradient(0deg, #001a0d 0%, #000 100%);
-            border-top: 1px solid #00ff41;
-          }
-          
-          .prompt {
-            color: #00ff41;
-            font-size: 18px;
-            font-weight: 700;
-          }
-          
-          .terminal-input input {
-            flex: 1;
-            background: transparent;
-            border: none;
-            color: #00ff41;
-            font-family: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
-            font-size: 14px;
-            outline: none;
-          }
-          
-          .terminal-input input::placeholder {
-            color: #006622;
-          }
-          
-          .terminal-input input:disabled {
-            opacity: 0.5;
-          }
-          
-          .terminal-output::-webkit-scrollbar {
-            width: 10px;
-          }
-          
-          .terminal-output::-webkit-scrollbar-track {
-            background: #000;
-          }
-          
-          .terminal-output::-webkit-scrollbar-thumb {
-            background: #00ff41;
-            border-radius: 5px;
-          }
-          
-          .terminal-output::-webkit-scrollbar-thumb:hover {
-            background: #00cc33;
-          }
-        `}</style>
       </div>
     </div>
   )

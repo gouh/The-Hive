@@ -42,14 +42,14 @@ export class SessionManager {
     return SessionManager.instance
   }
 
-  createSession(agentId: string, directory: string, title: string, provider = 'kiro', providerSessionId?: string): AgentSession {
+  createSession(agentId: string, directory: string, title: string, provider = 'kiro', providerSessionId?: string, creationParams?: { skills?: string[]; personality?: string; initialPrompt?: string }): AgentSession {
     const id = crypto.randomUUID()
     const now = Date.now()
 
     this.db.prepare(`
-      INSERT INTO agent_sessions (id, agent_id, directory, title, status, provider, provider_session_id, created_at, updated_at)
-      VALUES (?, ?, ?, ?, 'idle', ?, ?, ?, ?)
-    `).run(id, agentId, directory, title, provider, providerSessionId || null, now, now)
+      INSERT INTO agent_sessions (id, agent_id, directory, title, status, provider, provider_session_id, skills, personality, initial_prompt, created_at, updated_at)
+      VALUES (?, ?, ?, ?, 'idle', ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, agentId, directory, title, provider, providerSessionId || null, creationParams?.skills ? JSON.stringify(creationParams.skills) : null, creationParams?.personality || null, creationParams?.initialPrompt || null, now, now)
 
     logger.info(`Session created: ${id} for agent ${agentId}`)
 
@@ -136,5 +136,26 @@ export class SessionManager {
     `).get(agentSessionId) as { provider: string } | undefined
     
     return row?.provider
+  }
+
+  getSessionCreationParams(agentSessionId: string): { directory: string; title: string; skills?: string[]; personality?: string; initialPrompt?: string } | undefined {
+    const row = this.db.prepare(`
+      SELECT directory, title, skills, personality, initial_prompt FROM agent_sessions WHERE id = ?
+    `).get(agentSessionId) as { directory: string; title: string; skills: string | null; personality: string | null; initial_prompt: string | null } | undefined
+
+    if (!row) return undefined
+
+    return {
+      directory: row.directory,
+      title: row.title,
+      skills: row.skills ? JSON.parse(row.skills) : undefined,
+      personality: row.personality || undefined,
+      initialPrompt: row.initial_prompt || undefined
+    }
+  }
+
+  updateProviderSessionId(agentSessionId: string, providerSessionId: string): void {
+    this.db.prepare(`UPDATE agent_sessions SET provider_session_id = ?, updated_at = ? WHERE id = ?`)
+      .run(providerSessionId, Date.now(), agentSessionId)
   }
 }

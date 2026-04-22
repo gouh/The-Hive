@@ -89,6 +89,111 @@ const migrations: Migration[] = [
       db.exec('DROP TABLE IF EXISTS agent_sessions')
     },
   },
+  {
+    version: 3,
+    name: 'session-creation-params',
+    up(db) {
+      db.exec(`ALTER TABLE agent_sessions ADD COLUMN skills TEXT`)
+      db.exec(`ALTER TABLE agent_sessions ADD COLUMN personality TEXT`)
+      db.exec(`ALTER TABLE agent_sessions ADD COLUMN initial_prompt TEXT`)
+    },
+    down(db) {
+      // SQLite doesn't support DROP COLUMN in older versions
+    },
+  },
+  {
+    version: 4,
+    name: 'persistent-agents',
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS agents (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          emoji TEXT DEFAULT '🤖',
+          personality TEXT NOT NULL DEFAULT 'custom',
+          character TEXT DEFAULT 'character_11',
+          area_id TEXT,
+          directory TEXT,
+          parent_id TEXT,
+          position_x REAL DEFAULT 0,
+          position_z REAL DEFAULT 0,
+          status TEXT DEFAULT 'idle',
+          system_prompt TEXT,
+          skills TEXT,
+          config TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          FOREIGN KEY (parent_id) REFERENCES agents(id) ON DELETE SET NULL
+        )
+      `)
+      db.exec('CREATE INDEX IF NOT EXISTS idx_agents_area ON agents(area_id)')
+      db.exec('CREATE INDEX IF NOT EXISTS idx_agents_parent ON agents(parent_id)')
+      db.exec('CREATE INDEX IF NOT EXISTS idx_agents_status ON agents(status)')
+    },
+    down(db) {
+      db.exec('DROP TABLE IF EXISTS agents')
+    },
+  },
+  {
+    version: 5,
+    name: 'agent-memory',
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS agent_memory (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          agent_id TEXT NOT NULL,
+          type TEXT NOT NULL,
+          content TEXT NOT NULL,
+          source_session TEXT,
+          relevance REAL DEFAULT 1.0,
+          created_at INTEGER NOT NULL,
+          FOREIGN KEY (agent_id) REFERENCES agents(id) ON DELETE CASCADE
+        )
+      `)
+      db.exec('CREATE INDEX IF NOT EXISTS idx_agent_memory_agent ON agent_memory(agent_id, relevance DESC)')
+      db.exec('CREATE INDEX IF NOT EXISTS idx_agent_memory_type ON agent_memory(agent_id, type)')
+    },
+    down(db) {
+      db.exec('DROP TABLE IF EXISTS agent_memory')
+    },
+  },
+  {
+    version: 6,
+    name: 'task-queue',
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS tasks (
+          id TEXT PRIMARY KEY,
+          parent_task_id TEXT,
+          orchestration_id TEXT,
+          assigned_agent_id TEXT,
+          created_by_agent_id TEXT,
+          title TEXT NOT NULL,
+          description TEXT,
+          priority INTEGER DEFAULT 5,
+          status TEXT DEFAULT 'pending',
+          dependencies TEXT,
+          input_context TEXT,
+          output TEXT,
+          error TEXT,
+          retry_count INTEGER DEFAULT 0,
+          max_retries INTEGER DEFAULT 3,
+          created_at INTEGER NOT NULL,
+          started_at INTEGER,
+          completed_at INTEGER,
+          FOREIGN KEY (assigned_agent_id) REFERENCES agents(id) ON DELETE SET NULL,
+          FOREIGN KEY (parent_task_id) REFERENCES tasks(id) ON DELETE CASCADE
+        )
+      `)
+      db.exec('CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status, priority)')
+      db.exec('CREATE INDEX IF NOT EXISTS idx_tasks_agent ON tasks(assigned_agent_id)')
+      db.exec('CREATE INDEX IF NOT EXISTS idx_tasks_orchestration ON tasks(orchestration_id)')
+      db.exec('CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_task_id)')
+    },
+    down(db) {
+      db.exec('DROP TABLE IF EXISTS tasks')
+    },
+  },
 ]
 
 function ensureMigrationsTable(db: Database.Database): void {

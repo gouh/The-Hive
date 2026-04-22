@@ -1,5 +1,6 @@
 import type { Socket } from 'socket.io'
 import { logger } from '../utils/logger'
+import { eventBus } from '../utils/event-bus'
 import { SessionManager } from './session-manager'
 
 interface WSClient {
@@ -10,7 +11,7 @@ interface WSClient {
 
 interface AgentState {
   agentId: string
-  sessionId: string | null
+  sessionId?: string
   status: 'idle' | 'working' | 'error'
   lastActivity: number
 }
@@ -32,6 +33,14 @@ export class WSManager {
 
   private constructor() {
     this.sessionManager = SessionManager.getInstance()
+
+    // Listen for task events and broadcast to all clients
+    eventBus.on('task.completed', (data) => {
+      this.broadcastAll({ type: 'task.completed' as any, data })
+    })
+    eventBus.on('task.failed', (data) => {
+      this.broadcastAll({ type: 'task.failed' as any, data })
+    })
   }
 
   static getInstance(): WSManager {
@@ -102,7 +111,7 @@ export class WSManager {
     logger.info(`Client ${clientId} unsubscribed from agents: ${agentIds.join(', ')}`)
   }
 
-  updateAgentStatus(agentId: string, sessionId: string | null, status: 'idle' | 'working' | 'error'): void {
+  updateAgentStatus(agentId: string, sessionId: string | undefined, status: 'idle' | 'working' | 'error'): void {
     const state: AgentState = {
       agentId,
       sessionId,
@@ -176,12 +185,16 @@ export class WSManager {
   private broadcast(message: WSMessage, agentId?: string): void {
     this.clients.forEach(client => {
       if (!agentId || client.agentIds.has(agentId)) {
-        try {
-          client.ws.emit('message', message)
-        } catch (error) {
+        try { client.ws.emit('message', message) } catch (error) {
           logger.error(`Failed to send to client ${client.id}:`, error)
         }
       }
+    })
+  }
+
+  broadcastAll(message: any): void {
+    this.clients.forEach(client => {
+      try { client.ws.emit('message', message) } catch {}
     })
   }
 

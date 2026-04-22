@@ -10,9 +10,16 @@ import { createSSERoutes } from './routes/sse'
 import { createFileRoutes } from './routes/files'
 import { logger } from './utils/logger'
 import { initializeDatabase } from './db/schema'
+import { bootstrapKiroConfigs } from './utils/bootstrap'
 import { SessionManager } from './services/session-manager'
 import { WSManager } from './services/ws-manager'
 import { AgentService } from './services/agent-service'
+import { AgentRegistry } from './services/agent-registry'
+import { TaskQueue } from './services/task-queue'
+import { Orchestrator } from './services/orchestrator'
+import { DelegationMCP } from './services/delegation-mcp'
+import { kiroManager } from './services/kiro-manager'
+import { createAgentRoutes, createTaskRoutes, createOrchestrateRoutes } from './routes/orchestration'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -31,10 +38,20 @@ logger.info(`  PORT: ${CORE_PORT}`)
 logger.info(`  DATABASE_PATH: ${DATABASE_PATH}`)
 logger.info(`  REPOS_PATH: ${REPOS_PATH}`)
 
+// Bootstrap: sync project configs (skills, templates) to ~/.kiro/
+bootstrapKiroConfigs()
+
 const db = initializeDatabase(DATABASE_PATH)
 SessionManager.initialize(db)
+AgentRegistry.initialize(db)
+AgentRegistry.getInstance().syncAllToKiro()
+TaskQueue.initialize(db)
 const wsManager = WSManager.getInstance()
 const agentService = AgentService.getInstance()
+const orchestrator = Orchestrator.getInstance()
+orchestrator.start()
+const delegationMCP = DelegationMCP.getInstance()
+delegationMCP.start()
 
 const app = new Hono()
 
@@ -59,6 +76,9 @@ app.use('/global/*', cors({
 app.route('/global/health', createHealthRoutes())
 app.route('/global/event', createSSERoutes())
 app.route('/api/files', createFileRoutes())
+app.route('/global/agents', createAgentRoutes())
+app.route('/global/tasks', createTaskRoutes())
+app.route('/global/orchestrate', createOrchestrateRoutes())
 
 app.post('/global/session', async (c) => {
   try {
@@ -194,6 +214,8 @@ app.get('/global/agent/:agentId/sessions', async (c) => {
 
 process.on('SIGINT', async () => {
   logger.info('Shutting down...')
+  orchestrator.stop()
+  delegationMCP.stop()
   db.close()
   process.exit(0)
 })

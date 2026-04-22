@@ -9,6 +9,7 @@ interface AreaStore {
   deleteArea: (id: string) => void
   setSelectedArea: (id: string | null) => void
   loadAreas: (areas: Area[]) => void
+  hydrate: () => void
 }
 
 export const useAreaStore = create<AreaStore>((set, get) => ({

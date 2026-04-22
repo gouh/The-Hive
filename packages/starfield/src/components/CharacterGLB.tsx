@@ -24,7 +24,6 @@ export function CharacterGLB({
   const groupRef = useRef<THREE.Group>(null)
   const [clonedScene, setClonedScene] = useState<THREE.Group | null>(null)
   const [loaded, setLoaded] = useState(false)
-  const prevMovingRef = useRef(false)
   const bounceRef = useRef(0)
   
   const { scene, animations } = useGLTF(`/characters/${characterId}.glb`)
@@ -39,58 +38,54 @@ export function CharacterGLB({
   const { actions } = useAnimations(animations, clonedScene)
 
   // Animate based on status
-  useFrame((state, delta) => {
+  useFrame((_, delta) => {
     if (!groupRef.current) return
-
-    if (status === 'working') {
-      // Bounce animation when working
-      bounceRef.current += delta * 3
-      groupRef.current.position.y = Math.abs(Math.sin(bounceRef.current)) * 0.3
+    if (status === 'working' && !isMoving) {
+      // Bounce when working (fallback if GLB animation doesn't play)
+      bounceRef.current += delta * 4
+      groupRef.current.position.y = Math.abs(Math.sin(bounceRef.current)) * 0.2
     } else {
-      // Reset position
       groupRef.current.position.y = 0
       bounceRef.current = 0
     }
   })
 
   useEffect(() => {
-    if (actions && Object.keys(actions).length > 0) {
-      // Stop all actions first
-      Object.values(actions).forEach(action => {
-        if (action) {
-          action.stop()
-          action.fadeOut(0.2)
-        }
-      })
+    if (!actions || Object.keys(actions).length === 0) return
 
-      // Find appropriate animation
-      const walkAction = actions['walk'] || actions['Walk'] || actions['walking']
-      const idleAction = actions['idle'] || actions['Idle'] || actions['standing']
-      const jumpAction = actions['jump'] || actions['Jump']
-      
-      if (status === 'working' && jumpAction) {
-        // Play jump animation when working
-        jumpAction.reset()
-        jumpAction.setLoop(THREE.LoopRepeat, Infinity)
-        jumpAction.setEffectiveTimeScale(1.5)
-        jumpAction.setEffectiveWeight(1)
-        jumpAction.fadeIn(0.2)
-        jumpAction.play()
-      } else if (isMoving && walkAction) {
-        walkAction.reset()
-        walkAction.setEffectiveTimeScale(1)
-        walkAction.setEffectiveWeight(1)
-        walkAction.fadeIn(0.2)
-        walkAction.play()
-        prevMovingRef.current = true
-      } else if (idleAction) {
-        idleAction.reset()
-        idleAction.setEffectiveTimeScale(1)
-        idleAction.setEffectiveWeight(1)
-        idleAction.fadeIn(0.2)
-        idleAction.play()
-        prevMovingRef.current = false
+    // Stop all actions with fade
+    Object.values(actions).forEach(action => action?.fadeOut(0.3))
+
+    // Find animations by name (case-insensitive)
+    const findAction = (...names: string[]) => {
+      for (const name of names) {
+        const key = Object.keys(actions).find(k => k.toLowerCase() === name.toLowerCase())
+        if (key && actions[key]) return actions[key]
       }
+      return null
+    }
+
+    const walkAction = findAction('walk')
+    const idleAction = findAction('idle', 'static')
+    const workAction = findAction('interact-right', 'emote-yes', 'jump')
+
+    let targetAction: THREE.AnimationAction | null = null
+
+    if (isMoving) {
+      targetAction = walkAction || idleAction
+    } else if (status === 'working') {
+      targetAction = workAction || idleAction
+    } else {
+      targetAction = idleAction
+    }
+
+    if (targetAction) {
+      targetAction.reset()
+      targetAction.setLoop(THREE.LoopRepeat, Infinity)
+      targetAction.setEffectiveTimeScale(isMoving ? 1 : status === 'working' ? 1.5 : 1)
+      targetAction.setEffectiveWeight(1)
+      targetAction.fadeIn(0.3)
+      targetAction.play()
     }
   }, [actions, isMoving, status])
 
@@ -98,13 +93,12 @@ export function CharacterGLB({
     if (clonedScene) {
       clonedScene.traverse((child) => {
         if (child instanceof THREE.Mesh) {
+          // Clone material to avoid affecting other instances
+          child.material = child.material.clone()
           child.castShadow = true
           child.receiveShadow = true
           
-          if (isBoss) {
-            child.material.emissive = new THREE.Color('#ffd700')
-            child.material.emissiveIntensity = 0.5
-          } else if (status === 'working') {
+          if (status === 'working') {
             child.material.emissive = new THREE.Color('#00ff00')
             child.material.emissiveIntensity = 0.3
           } else if (status === 'error') {
@@ -117,7 +111,7 @@ export function CharacterGLB({
         }
       })
     }
-  }, [clonedScene, isBoss, status])
+  }, [clonedScene, status])
 
   const finalScale = isBoss ? scale * 1.4 : scale
 
